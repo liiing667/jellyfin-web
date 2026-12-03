@@ -1,5 +1,3 @@
-import { Credentials } from 'jellyfin-apiclient';
-
 import { appHost } from 'components/apphost';
 import appSettings from 'scripts/settings/appSettings';
 import { setUserInfo } from 'scripts/settings/userSettings';
@@ -9,6 +7,7 @@ import Events from 'utils/events';
 import { createApiClient } from 'lib/jellyfin-apiclient/utils/createApiClient';
 
 import ConnectionManager from './connectionManager';
+import { SharedCredentials } from './credentials';
 
 const normalizeImageOptions = options => {
     if (!options.quality && (options.maxWidth || options.width || options.maxHeight || options.height || options.fillWidth || options.fillHeight)) {
@@ -145,7 +144,7 @@ class ServerConnections extends ConnectionManager {
     }
 }
 
-const credentialProvider = new Credentials();
+const credentialProvider = new SharedCredentials();
 
 const capabilities = Dashboard.capabilities(appHost);
 

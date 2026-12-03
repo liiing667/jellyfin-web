@@ -87,14 +87,13 @@ export default class ConnectionManager {
             self._apiClients.push(apiClient);
             apiClient._sdk ??= toApi(apiClient);
 
-            const existingServers = credentialProvider
-                .credentials()
-                .Servers.filter(
-                    (s) =>
-                        equalsIgnoreCase(s.ManualAddress, apiClient.serverAddress())
-                        || equalsIgnoreCase(s.LocalAddress, apiClient.serverAddress())
-                        || equalsIgnoreCase(s.RemoteAddress, apiClient.serverAddress())
-                );
+            const credentials = credentialProvider.credentials();
+            const existingServers = credentials.Servers.filter(
+                (s) =>
+                    equalsIgnoreCase(s.ManualAddress, apiClient.serverAddress())
+                    || equalsIgnoreCase(s.LocalAddress, apiClient.serverAddress())
+                    || equalsIgnoreCase(s.RemoteAddress, apiClient.serverAddress())
+            );
 
             const existingServer = existingServers.length ? existingServers[0] : apiClient.serverInfo();
             existingServer.DateLastAccessed = new Date().getTime();
@@ -110,10 +109,12 @@ export default class ConnectionManager {
             apiClient.onAuthenticated = (instance, result) => onAuthenticated(instance, result, {}, true);
 
             if (!existingServers.length) {
-                const credentials = credentialProvider.credentials();
                 credentials.Servers = [existingServer];
-                credentialProvider.credentials(credentials);
             }
+
+            // Persist the updated server info; reads return fresh copies, so
+            // the mutations above are not shared until they are saved.
+            credentialProvider.credentials(credentials);
 
             events.trigger(self, 'apiclientcreated', [apiClient]);
         };
@@ -212,6 +213,31 @@ export default class ConnectionManager {
             });
         }
 
+        /**
+         * Clears the saved session for a server, but only if the shared
+         * credentials still hold the exact access token that was rejected.
+         * This avoids clearing a newer token that another tab or device may
+         * have saved while the validation request was in flight.
+         * @param {string} serverId The id of the server to update.
+         * @param {string} accessToken The access token that was rejected.
+         * @returns {boolean} True if the saved session was cleared.
+         */
+        function clearSavedAccessToken(serverId, accessToken) {
+            const credentials = credentialProvider.credentials();
+            const storedServer = credentials.Servers.filter((s) => s.Id === serverId)[0];
+
+            if (!storedServer || storedServer.AccessToken !== accessToken) {
+                return false;
+            }
+
+            storedServer.UserId = null;
+            storedServer.AccessToken = null;
+            storedServer.ExchangeToken = null;
+            credentialProvider.credentials(credentials);
+
+            return true;
+        }
+
         function validateAuthentication(server, serverUrl) {
             return ajax({
                 type: 'GET',
@@ -235,9 +261,21 @@ export default class ConnectionManager {
                     updateServerInfo(server, systemInfo);
                     return Promise.resolve();
                 },
-                () => {
-                    server.UserId = null;
-                    server.AccessToken = null;
+                (err) => {
+                    // Only a 401 means the token itself was rejected (expired
+                    // or revoked). Network errors, timeouts and 5xx responses
+                    // are transient: keep the saved session so it can be
+                    // retried instead of forcing a new login.
+                    if (err?.status === 401) {
+                        console.warn('[ConnectionManager] saved access token was rejected by the server; clearing the saved session');
+                        if (clearSavedAccessToken(server.Id, server.AccessToken)) {
+                            server.UserId = null;
+                            server.AccessToken = null;
+                        }
+                    } else {
+                        console.warn('[ConnectionManager] unable to validate the saved access token; keeping the saved session for retry', err);
+                    }
+
                     return Promise.resolve();
                 }
             );
@@ -312,6 +350,11 @@ export default class ConnectionManager {
                     server.AccessToken = null;
                     server.ExchangeToken = null;
                 }
+
+                // Persist the sign-out so the revoked session is cleared from
+                // the shared credential state and cannot be resurrected by a
+                // concurrent read or retry.
+                credentialProvider.credentials(credentials);
             });
         };
 
@@ -357,10 +400,13 @@ export default class ConnectionManager {
         self.getAvailableServers = () => {
             console.debug('[ConnectionManager] Begin getAvailableServers');
 
-            // Clone the array
-            const credentials = credentialProvider.credentials();
-
             return findServers().then(foundServers => {
+                // Read the shared credentials after the async discovery so
+                // concurrent changes (e.g. token rotation or sign-out from
+                // another tab) are not clobbered by a stale copy.
+                const credentials = credentialProvider.credentials();
+
+                // Clone the array
                 const servers = credentials.Servers.slice(0);
                 foundServers.forEach(server => {
                     credentialProvider.addOrUpdateServer(servers, server);
@@ -577,6 +623,20 @@ export default class ConnectionManager {
                     onSuccessfulConnection(server, systemInfo, connectionMode, serverUrl, false, resolve, options);
                 });
                 return;
+            } else if (server.AccessToken && server.Id) {
+                // Reconcile with the shared credentials: the saved session may
+                // have been rotated or revoked (e.g. signed out from another
+                // tab or device) while the connection was being established.
+                // Adopt the shared state instead of resurrecting a stale or
+                // revoked session from this copy.
+                const storedServer = credentials.Servers.filter((s) => s.Id === server.Id)[0];
+
+                if (storedServer && storedServer.AccessToken !== server.AccessToken) {
+                    console.debug('[ConnectionManager] saved session changed while connecting; using the shared credentials');
+                    server.UserId = storedServer.UserId || null;
+                    server.AccessToken = storedServer.AccessToken || null;
+                    server.ExchangeToken = storedServer.ExchangeToken || null;
+                }
             }
 
             updateServerInfo(server, systemInfo);
