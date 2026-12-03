@@ -22,8 +22,11 @@ import Dashboard from 'utils/dashboard';
 import toast from 'components/toast/toast';
 import dialogHelper from 'components/dialogHelper/dialogHelper';
 import baseAlert from 'components/alert';
+import focusManager from 'components/focusManager';
 import { getDefaultBackgroundClass } from 'components/cardbuilder/utils/builder';
 import { queryClient } from '@/utils/query/queryClient';
+import { getKeyName } from 'scripts/keyboardNavigation';
+import inputManager from 'scripts/inputManager';
 
 import './login.scss';
 
@@ -34,6 +37,213 @@ domPurify.setConfig({
 });
 
 const enableFocusTransform = !browser.slow && !browser.edge;
+
+/**
+ * Elements that can be reached using keyboard or remote navigation on the login page.
+ * The order is the same as the visual order of the controls.
+ */
+const loginFocusableSelector = [
+    '#txtManualName',
+    '#txtManualPassword',
+    '.chkRememberLogin',
+    '.manualLoginForm .button-submit',
+    '.btnCancel',
+    '#divUsers .card',
+    '.btnManual',
+    '.btnQuick',
+    '.btnForgotPassword',
+    '.btnSelectServer'
+].join(', ');
+
+/**
+ * Determine whether an element can currently be focused. This intentionally does not rely on
+ * `offsetParent`, because the login page is rendered in layouts (and test environments) where
+ * that property is not reliable.
+ *
+ * @param {HTMLElement|null|undefined} element The element to check.
+ * @returns {boolean} Whether the element is visible and focusable.
+ */
+function isFocusable(element) {
+    if (!element || element.disabled) {
+        return false;
+    }
+
+    if (element.getAttribute('tabindex') === '-1'
+        || element.getAttribute('aria-hidden') === 'true'
+        || element.hasAttribute('hidden')) {
+        return false;
+    }
+
+    let current = element;
+    while (current && current !== document.documentElement) {
+        if (current.classList?.contains('hide')
+            || current.getAttribute?.('aria-hidden') === 'true'
+            || current.hasAttribute?.('hidden')) {
+            return false;
+        }
+
+        const style = window.getComputedStyle(current);
+        if (style.display === 'none' || style.visibility === 'hidden') {
+            return false;
+        }
+
+        current = current.parentElement;
+    }
+
+    return true;
+}
+
+/**
+ * Get all currently visible login controls in navigation order.
+ *
+ * @param {HTMLElement} context The login page.
+ * @returns {HTMLElement[]} The visible login controls.
+ */
+function getLoginFocusElements(context) {
+    return Array.from(context.querySelectorAll(loginFocusableSelector)).filter(isFocusable);
+}
+
+/**
+ * Focus an element if it is currently visible.
+ *
+ * @param {HTMLElement|null|undefined} element The element to focus.
+ * @returns {boolean} Whether the element was focused.
+ */
+function focusElement(element) {
+    if (!isFocusable(element)) {
+        return false;
+    }
+
+    focusManager.focus(element);
+    return true;
+}
+
+/**
+ * Focus the first visible login control. User cards are shown before the secondary login
+ * methods, and the username field is shown before the other manual login controls, so the first
+ * visible control is the natural entry point for both login modes.
+ *
+ * @param {HTMLElement} context The login page.
+ * @returns {HTMLElement|null} The focused element.
+ */
+function focusInitialElement(context) {
+    const element = getLoginFocusElements(context)[0];
+    return focusElement(element) ? element : null;
+}
+
+/**
+ * Make sure the current focus is still on a visible control belonging to the login page. This is
+ * used after controls appear or disappear so focus is never left on an element that can no
+ * longer be reached.
+ *
+ * @param {HTMLElement} context The login page.
+ */
+function ensureFocusInPage(context) {
+    const activeElement = document.activeElement;
+    if (activeElement && context.contains(activeElement) && isFocusable(activeElement)) {
+        return;
+    }
+
+    // On TV always provide a focus target. On other layouts only recover focus that was on this
+    // page but is now hidden, so pointer users are not given focus unexpectedly.
+    if (layoutManager.tv || (activeElement && context.contains(activeElement))) {
+        focusInitialElement(context);
+    }
+}
+
+/**
+ * Get the focusable login item containing the active element.
+ *
+ * @param {HTMLElement[]} elements The visible login controls.
+ * @param {HTMLElement|null} activeElement The currently focused element.
+ * @returns {HTMLElement|null} The matching login control.
+ */
+function getActiveLoginItem(elements, activeElement) {
+    if (!activeElement) {
+        return null;
+    }
+
+    return elements.find(element => element === activeElement || element.contains(activeElement)) || null;
+}
+
+/**
+ * Move focus one control up or down using the login controls' visual order. The geometric
+ * navigation used elsewhere in the app can get stuck between the manual login inputs when there
+ * is no intermediate element with a usable layout box.
+ *
+ * User cards keep using the regular spatial navigation so movement inside the card grid remains
+ * natural.
+ *
+ * @param {HTMLElement} context The login page.
+ * @param {number} direction -1 for up, 1 for down.
+ * @param {HTMLElement} [sourceElement] The element to move focus from.
+ * @returns {boolean} Whether focus navigation was handled.
+ */
+function moveLoginFocus(context, direction, sourceElement) {
+    const activeElement = sourceElement || document.activeElement;
+    if (!activeElement || !context.contains(activeElement)) {
+        return false;
+    }
+
+    const elements = getLoginFocusElements(context);
+    const activeItem = getActiveLoginItem(elements, activeElement);
+    if (!activeItem) {
+        return false;
+    }
+
+    // Keep the spatial navigation inside the user card grid when it has a layout box. Without
+    // one (for example in tests or before the grid has been laid out), use the ordered list as
+    // a fallback so the controls below the grid remain reachable.
+    if (activeItem.closest('#divUsers')) {
+        const rect = activeItem.getBoundingClientRect();
+        if (rect.width || rect.height) {
+            return false;
+        }
+    }
+
+    const currentIndex = elements.indexOf(activeItem);
+    const target = elements[currentIndex + direction];
+    if (target) {
+        focusElement(target);
+    }
+
+    return true;
+}
+
+/**
+ * Handle vertical keyboard/remote navigation on the login page. Horizontal navigation and text
+ * cursor movement are left untouched.
+ *
+ * @param {KeyboardEvent} event The keydown event.
+ * @param {HTMLElement} context The login page.
+ * @returns {boolean} Whether the event was handled.
+ */
+function handleLoginNavigation(event, context) {
+    if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+        return false;
+    }
+
+    const key = getKeyName(event) || event.key;
+    let direction = 0;
+    if (key === 'ArrowUp') {
+        direction = -1;
+    } else if (key === 'ArrowDown') {
+        direction = 1;
+    }
+
+    const sourceElement = event.target instanceof Node && context.contains(event.target)
+        ? event.target
+        : document.activeElement;
+    if (!direction || !moveLoginFocus(context, direction, sourceElement)) {
+        return false;
+    }
+
+    // Keep focus on the page even at the first/last control instead of letting the generic
+    // navigation try to move into a hidden or off-screen element.
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+}
 
 async function authenticateUserByName(page, serverId, url, username, password) {
     loading.show();
@@ -57,20 +267,48 @@ async function authenticateUserByName(page, serverId, url, username, password) {
         if (response && UnauthorizedOrForbidden.includes(response.status)) {
             const messageKey = response.status === 401 ? 'MessageInvalidUser' : 'MessageUnauthorizedUser';
             toast(globalize.translate(messageKey));
+            focusAfterLoginError(page);
         } else {
             Dashboard.alert({
                 message: globalize.translate('MessageUnableToConnectToServer'),
-                title: globalize.translate('HeaderConnectionFailure')
+                title: globalize.translate('HeaderConnectionFailure'),
+                callback: () => focusAfterLoginError(page)
             });
+            focusAfterLoginError(page);
         }
+    }
+}
+
+/**
+ * Move focus to a useful control after an authentication error. The password field is the most
+ * likely place to retry from when a username is available; otherwise focus the first visible
+ * login method.
+ *
+ * @param {HTMLElement} page The login page.
+ */
+function focusAfterLoginError(page) {
+    if (!layoutManager.tv) {
+        return;
+    }
+
+    const name = page.querySelector('#txtManualName');
+    const password = page.querySelector('#txtManualPassword');
+
+    if (name?.value && focusElement(password)) {
+        return;
+    }
+
+    if (!focusElement(name)) {
+        focusInitialElement(page);
     }
 }
 
 /**
  * @param {string|undefined} serverId The server ID to authenticate against
  * @param {string} targetUrl The URL to redirect to after authentication
+ * @param {HTMLElement} [page] The login page.
  */
-async function authenticateQuickConnect(serverId, targetUrl) {
+async function authenticateQuickConnect(serverId, targetUrl, page) {
     const api = ServerConnections.getApi(serverId);
     const authenticationApi = getAuthenticationApi(api);
 
@@ -124,7 +362,8 @@ async function authenticateQuickConnect(serverId, targetUrl) {
 
                 Dashboard.alert({
                     message: globalize.translate('QuickConnectDeactivated'),
-                    title: globalize.translate('HeaderError')
+                    title: globalize.translate('HeaderError'),
+                    callback: () => focusQuickConnect(page)
                 });
 
                 console.error('Unable to login with quick connect', e);
@@ -134,8 +373,25 @@ async function authenticateQuickConnect(serverId, targetUrl) {
         console.error('Quick connect error: ', e);
         Dashboard.alert({
             message: globalize.translate('QuickConnectNotActive'),
-            title: globalize.translate('HeaderError')
+            title: globalize.translate('HeaderError'),
+            callback: () => focusQuickConnect(page)
         });
+    }
+}
+
+/**
+ * Focus the Quick Connect button after a Quick Connect error so the user is returned to a
+ * reachable login method.
+ *
+ * @param {HTMLElement|undefined} page The login page.
+ */
+function focusQuickConnect(page) {
+    if (!layoutManager.tv || !page) {
+        return;
+    }
+
+    if (!focusElement(page.querySelector('.btnQuick'))) {
+        focusInitialElement(page);
     }
 }
 
@@ -162,9 +418,9 @@ function showManualForm(context, showCancel, focusPassword) {
     context.querySelector('.btnManual').classList.add('hide');
 
     if (focusPassword) {
-        context.querySelector('#txtManualPassword').focus();
+        focusElement(context.querySelector('#txtManualPassword'));
     } else {
-        context.querySelector('#txtManualName').focus();
+        focusElement(context.querySelector('#txtManualName'));
     }
 
     if (showCancel) {
@@ -235,13 +491,19 @@ export default function (view, params) {
     }
 
     function showVisualForm() {
+        const previousActiveElement = document.activeElement;
+
         view.querySelector('.visualLoginForm').classList.remove('hide');
         view.querySelector('.manualLoginForm').classList.add('hide');
         view.querySelector('.btnManual').classList.remove('hide');
 
-        import('components/autoFocuser').then(({ default: autoFocuser }) => {
-            autoFocuser.autoFocus(view);
-        });
+        // On TV the first user card is always the entry point. On other layouts only move focus
+        // when it was on a manual form control that has just been hidden, so pointer users keep
+        // their current behavior.
+        if (layoutManager.tv
+            || (view.contains(previousActiveElement) && !isFocusable(previousActiveElement))) {
+            focusInitialElement(view);
+        }
     }
 
     view.querySelector('#divUsers').addEventListener('click', function (e) {
@@ -277,7 +539,7 @@ export default function (view, params) {
     });
     view.querySelector('.btnCancel').addEventListener('click', showVisualForm);
     view.querySelector('.btnQuick').addEventListener('click', function () {
-        authenticateQuickConnect(params.serverid, getTargetUrl());
+        authenticateQuickConnect(params.serverid, getTargetUrl(), view);
         return false;
     });
     view.querySelector('.btnManual').addEventListener('click', function () {
@@ -286,6 +548,21 @@ export default function (view, params) {
     });
     view.querySelector('.btnSelectServer').addEventListener('click', function () {
         Dashboard.selectServer();
+    });
+    view.addEventListener('keydown', function (e) {
+        handleLoginNavigation(e, view);
+    });
+    inputManager.on(view, function (e) {
+        let direction = 0;
+        if (e.detail?.command === 'up') {
+            direction = -1;
+        } else if (e.detail?.command === 'down') {
+            direction = 1;
+        }
+
+        if (direction && moveLoginFocus(view, direction, e.target)) {
+            e.preventDefault();
+        }
     });
 
     view.addEventListener('viewshow', function () {
@@ -296,26 +573,38 @@ export default function (view, params) {
             view.querySelector('.btnSelectServer').classList.add('hide');
         }
 
+        // Give TV users something focusable immediately, even if the network requests below
+        // take a while to complete.
+        ensureFocusInPage(view);
+
         const api = ServerConnections.getApi(params.serverid);
 
         queryClient.query(getQuickConnectEnabledQuery(api))
             .then(enabled => {
                 if (enabled === true) {
                     view.querySelector('.btnQuick').classList.remove('hide');
+                    ensureFocusInPage(view);
                 }
             })
             .catch(() => {
                 console.debug('Failed to get QuickConnect status');
+                ensureFocusInPage(view);
             });
 
         queryClient.query(getPublicUsersQuery(api)).then(users => {
             if (users.length) {
-                showVisualForm();
                 loadUserList(view, params.serverid, users);
+                showVisualForm();
             } else {
                 view.querySelector('#txtManualName').value = '';
                 showManualForm(view, false, false);
             }
+        }).catch(error => {
+            // A failed request must not leave the page without any usable login controls. Fall
+            // back to the manual login form, which works without fetching the public user list.
+            console.error('[LoginPage] failed to load public users', error);
+            view.querySelector('#txtManualName').value = '';
+            showManualForm(view, false, false);
         }).finally(() => {
             loading.hide();
         });
