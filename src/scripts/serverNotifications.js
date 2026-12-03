@@ -28,7 +28,30 @@ function displayMessage(cmd) {
 
 function displayContent(cmd, apiClient) {
     if (!playbackManager.isPlayingLocally(['Video', 'Book'])) {
-        appRouter.showItem(cmd.Arguments.ItemId, apiClient.serverId());
+        const itemId = cmd.Arguments.ItemId;
+        if (!itemId) {
+            return;
+        }
+
+        // Resolve the library from the item's ancestors instead of guessing from a
+        // title/index. The resulting URL keeps the original library after a refresh.
+        if (typeof apiClient.getAncestorItems !== 'function') {
+            appRouter.showItem(itemId, apiClient.serverId());
+            return;
+        }
+
+        apiClient.getAncestorItems(itemId, apiClient.getCurrentUserId())
+            .then(function (ancestors) {
+                const libraryId = ancestors?.find(function (ancestor) {
+                    return ancestor.Type === 'CollectionFolder';
+                })?.Id;
+
+                appRouter.showItem(itemId, apiClient.serverId(), { libraryId });
+            })
+            .catch(function (err) {
+                console.warn('[serverNotifications] Failed to resolve item library', err);
+                appRouter.showItem(itemId, apiClient.serverId());
+            });
     }
 }
 

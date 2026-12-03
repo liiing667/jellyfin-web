@@ -7,11 +7,11 @@ import { getNextUpQuery } from 'apps/legacy/features/libraries/api/useNextUp';
 import cardBuilder from 'components/cardbuilder/cardBuilder';
 import { getBackdropShape } from 'components/cardbuilder/utils/shape';
 import layoutManager from 'components/layoutManager';
-import { appRouter } from 'components/router/appRouter';
 import globalize from 'lib/globalize';
 import ServerConnections from 'lib/jellyfin-apiclient/ServerConnections';
 import type { UserSettings } from 'scripts/settings/userSettings';
 import { toIsoDateOnlyString } from 'utils/date';
+import { getLibraryScopeId, getNextUpListUrl } from 'utils/nextUp';
 import { queryClient } from 'utils/query/queryClient';
 
 import type { SectionContainerElement, SectionOptions } from './section';
@@ -19,9 +19,11 @@ import type { SectionContainerElement, SectionOptions } from './section';
 function getNextUpFetchFn(
     apiClient: ApiClient,
     userSettings: UserSettings,
-    { enableOverflow }: SectionOptions
+    options: SectionOptions
 ) {
     return function () {
+        const { enableOverflow } = options;
+        const libraryId = getLibraryScopeId(options);
         const api = ServerConnections.getApi(apiClient.serverId());
         const oldestDateForNextUp = new Date();
         oldestDateForNextUp.setDate(oldestDateForNextUp.getDate() - userSettings.maxDaysForNextUp());
@@ -44,7 +46,8 @@ function getNextUpFetchFn(
                 enableTotalRecordCount: false,
                 nextUpDateCutoff: toIsoDateOnlyString(oldestDateForNextUp),
                 enableResumable: false,
-                enableRewatching: userSettings.enableRewatchingInNextUp()
+                enableRewatching: userSettings.enableRewatchingInNextUp(),
+                ...(libraryId ? { parentId: libraryId } : {})
             }));
     };
 }
@@ -80,12 +83,14 @@ export function loadNextUp(
     options: SectionOptions
 ) {
     let html = '';
+    const libraryId = getLibraryScopeId(options);
 
     html += '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left">';
     if (!layoutManager.tv) {
-        html += '<a is="emby-linkbutton" href="' + appRouter.getRouteUrl('nextup', {
-            serverId: apiClient.serverId()
-        }) + '" class="button-flat button-flat-mini sectionTitleTextButton">';
+        html += '<a is="emby-linkbutton" href="' + getNextUpListUrl(
+            apiClient.serverId(),
+            libraryId
+        ) + '" class="button-flat button-flat-mini sectionTitleTextButton">';
         html += '<h2 class="sectionTitle sectionTitle-cards">';
         html += globalize.translate('NextUp');
         html += '</h2>';
@@ -115,6 +120,9 @@ export function loadNextUp(
 
     const itemsContainer: SectionContainerElement | null = elem.querySelector('.itemsContainer');
     if (!itemsContainer) return;
+    if (libraryId) {
+        itemsContainer.setAttribute('data-parentid', libraryId);
+    }
     itemsContainer.fetchData = getNextUpFetchFn(apiClient, userSettings, options);
     itemsContainer.getItemsHtml = getNextUpItemsHtmlFn(userSettings.useEpisodeImagesInNextUpAndResume(), options);
     itemsContainer.parentContainer = elem;

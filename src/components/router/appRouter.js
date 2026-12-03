@@ -9,6 +9,7 @@ import alert from '../alert';
 import layoutManager from 'components/layoutManager';
 import { getItemQuery } from 'hooks/useItem';
 import { ServerConnections } from 'lib/jellyfin-apiclient';
+import { getLibraryScopeId, getNextUpListUrl } from 'utils/nextUp';
 import { queryClient } from 'utils/query/queryClient';
 import { history } from 'RootAppRouter';
 
@@ -263,7 +264,7 @@ class AppRouter {
         }
 
         if (item === 'nextup') {
-            return '#/list?type=nextup&serverId=' + serverId;
+            return getNextUpListUrl(serverId, getLibraryScopeId(options));
         }
 
         if (item === 'list') {
@@ -478,15 +479,19 @@ class AppRouter {
         }
 
         const itemTypes = ['Playlist', 'TvChannel', 'Program', 'BoxSet', 'MusicAlbum', 'MusicGenre', 'Person', 'Recording', 'MusicArtist'];
+        const detailsLibraryId = options?.libraryId || options?.topParentId;
+        const detailsScopeSuffix = detailsLibraryId
+            ? '&topParentId=' + encodeURIComponent(detailsLibraryId)
+            : '';
 
         if (itemTypes.indexOf(itemType) >= 0) {
-            return '#/details?id=' + id + '&serverId=' + serverId;
+            return '#/details?id=' + id + '&serverId=' + serverId + detailsScopeSuffix;
         }
 
         const contextSuffix = context ? '&context=' + context : '';
 
         if (itemType == 'Series' || itemType == 'Season' || itemType == 'Episode') {
-            return '#/details?id=' + id + contextSuffix + '&serverId=' + serverId;
+            return '#/details?id=' + id + contextSuffix + '&serverId=' + serverId + detailsScopeSuffix;
         }
 
         if (item.IsFolder) {
@@ -497,7 +502,7 @@ class AppRouter {
             return '#';
         }
 
-        return '#/details?id=' + id + '&serverId=' + serverId;
+        return '#/details?id=' + id + '&serverId=' + serverId + detailsScopeSuffix;
     }
 
     showLocalLogin(serverId) {

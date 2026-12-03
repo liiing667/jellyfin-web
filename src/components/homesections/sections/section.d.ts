@@ -3,6 +3,10 @@ import type { BaseItemDtoQueryResult } from '@jellyfin/sdk/lib/generated-client/
 
 export interface SectionOptions {
     enableOverflow: boolean
+    /** Optional library scope used when the section is rendered for a specific library. */
+    parentId?: string | null
+    topParentId?: string | null
+    libraryId?: string | null
 }
 
 export type SectionContainerElement = {

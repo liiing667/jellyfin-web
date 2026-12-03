@@ -16,6 +16,44 @@ import { CollectionType } from '@jellyfin/sdk/lib/generated-client/models/collec
 import { PersonKind } from '@jellyfin/sdk/lib/generated-client/models/person-kind';
 import { ItemSortBy } from '@jellyfin/sdk/lib/generated-client/models/item-sort-by';
 import { stopMultiSelect } from 'components/multiSelect/multiSelect';
+import { getLibraryScopeId } from 'utils/nextUp';
+
+function emptyItemsResult() {
+    return {
+        Items: [],
+        TotalRecordCount: 0,
+        StartIndex: 0
+    };
+}
+
+/**
+ * Verifies that the library encoded in a Next Up URL is still available to the current
+ * user. A revoked library must not fall back to a server-wide Next Up query because that
+ * could show a same-named series from a different library.
+ *
+ * Some API clients (and tests) do not expose getUserViews. In that case the request is
+ * allowed to continue and the server remains responsible for enforcing access.
+ */
+function canAccessNextUpLibrary(apiClient, libraryId) {
+    if (!libraryId || typeof apiClient.getUserViews !== 'function') {
+        return Promise.resolve(true);
+    }
+
+    return apiClient.getUserViews({}, apiClient.getCurrentUserId())
+        .then(function (result) {
+            if (!result || !Array.isArray(result.Items)) {
+                return true;
+            }
+
+            return result.Items.some(function (view) {
+                return view.Id === libraryId;
+            });
+        })
+        .catch(function (err) {
+            console.warn('[List] Failed to validate Next Up library scope', err);
+            return true;
+        });
+}
 
 function getInitialLiveTvQuery(instance, params, startIndex = 0, limit = 300) {
     const query = {
@@ -254,7 +292,8 @@ function getItems(instance, params, item, sortBy, startIndex, limit) {
     }
 
     if (params.type === 'nextup') {
-        return apiClient.getNextUpEpisodes(modifyQueryWithFilters(instance, {
+        const libraryId = getLibraryScopeId(params);
+        const query = modifyQueryWithFilters(instance, {
             Limit: limit,
             Fields: 'PrimaryImageAspectRatio,DateCreated,MediaSourceCount,Chapters,Trickplay',
             UserId: apiClient.getCurrentUserId(),
@@ -263,7 +302,18 @@ function getItems(instance, params, item, sortBy, startIndex, limit) {
             EnableTotalRecordCount: false,
             SortBy: sortBy,
             EnableRewatching: userSettings.enableRewatchingInNextUp()
-        }));
+        });
+        if (libraryId) {
+            query.ParentId = libraryId;
+        }
+
+        return canAccessNextUpLibrary(apiClient, libraryId).then(function (canAccess) {
+            if (!canAccess) {
+                return emptyItemsResult();
+            }
+
+            return apiClient.getNextUpEpisodes(query);
+        });
     }
 
     if (!item) {
@@ -809,10 +859,13 @@ class ItemsView {
         self.params = params;
         this.itemsContainer = view.querySelector('.itemsContainer');
 
-        if (params.parentId) {
-            this.itemsContainer.setAttribute('data-parentid', params.parentId);
-        } else if (params.type === 'nextup') {
-            this.itemsContainer.setAttribute('data-monitor', 'videoplayback');
+        const libraryId = getLibraryScopeId(params);
+        if (libraryId) {
+            this.itemsContainer.setAttribute('data-parentid', libraryId);
+        }
+
+        if (params.type === 'nextup') {
+            this.itemsContainer.setAttribute('data-monitor', 'videoplayback,markplayed');
         } else if (params.type === 'favoritemovies') {
             this.itemsContainer.setAttribute('data-monitor', 'markfavorite');
         } else if (params.type === 'Programs') {
