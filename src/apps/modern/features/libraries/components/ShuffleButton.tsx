@@ -12,6 +12,8 @@ import { LibraryViewSettings } from 'types/library';
 import { LibraryTab } from 'types/libraryTab';
 import type { ItemDto } from 'types/base/models/item-dto';
 
+import { useShufflePlayback, type ShufflePlaybackStatus } from '../hooks/useShufflePlayback';
+
 interface ShuffleButtonProps {
     item: ItemDto | undefined
     items: ItemDto[]
@@ -22,6 +24,11 @@ interface ShuffleButtonProps {
     libraryViewSettings: LibraryViewSettings
 }
 
+const SHUFFLE_STATUS_MESSAGE_KEYS: Partial<Record<ShufflePlaybackStatus, string>> = {
+    empty: 'MessageShuffleNoItems',
+    error: 'MessageShuffleFailed'
+};
+
 const ShuffleButton: FC<ShuffleButtonProps> = ({
     item,
     items,
@@ -31,11 +38,22 @@ const ShuffleButton: FC<ShuffleButtonProps> = ({
     isTextVisible,
     libraryViewSettings
 }) => {
-    const { itemsResult } = useLibrary();
+    const { itemsResult, content } = useLibrary();
     const isPending = itemsResult?.isPending ?? true;
     const totalRecordCount = itemsResult?.data?.TotalRecordCount ?? 0;
 
-    const shuffle = useCallback(() => {
+    // The multi-genre OR-union queue is specific to the music library's album and song
+    // shuffle surfaces. Other library views keep their established playback/query path.
+    const isMusicShuffle = viewType === LibraryTab.Albums || viewType === LibraryTab.Songs;
+    const { status, shuffle: shuffleMusic } = useShufflePlayback({
+        item,
+        viewType,
+        hasFilters,
+        libraryViewSettings,
+        includeItemTypes: content?.itemType
+    });
+
+    const shuffleLegacy = useCallback(() => {
         // For the Homevideos library Videos tab, pass items directly to playback since
         // the playback manager hardcodes MediaTypes: 'Photo' for the Homevideos library
         // which would exclude videos from the queue
@@ -56,12 +74,38 @@ const ShuffleButton: FC<ShuffleButtonProps> = ({
         }
     }, [collectionType, hasFilters, item, items, libraryViewSettings, viewType]);
 
+    const isShuffleLoading = isMusicShuffle && status === 'loading';
+    const statusMessageKey = SHUFFLE_STATUS_MESSAGE_KEYS[status] ?? 'Shuffle';
+    const buttonTitle = isMusicShuffle ?
+        globalize.translate(statusMessageKey) :
+        globalize.translate('Shuffle');
+
+    const handleClick = () => {
+        if (isMusicShuffle) {
+            shuffleMusic();
+            return;
+        }
+
+        shuffleLegacy();
+    };
+
+    // Genre-filtered music shuffle performs its own OR-union request, so a zero count from
+    // the normal AND-style list query must not disable that action. Other views retain the
+    // original guard for libraries with zero or one available item.
+    const isDisabled = isPending
+        || isShuffleLoading
+        || (isMusicShuffle ?
+            (!hasFilters && totalRecordCount <= 1) :
+            totalRecordCount <= 1);
+
     return (
         <Button
-            title={globalize.translate('Shuffle')}
+            type='button'
+            title={buttonTitle}
+            aria-busy={isShuffleLoading}
             startIcon={isTextVisible ? <Shuffle /> : undefined}
-            onClick={shuffle}
-            disabled={isPending || totalRecordCount <= 1}
+            onClick={handleClick}
+            disabled={isDisabled}
         >
             {isTextVisible ? (
                 globalize.translate('Shuffle')

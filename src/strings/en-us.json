@@ -1225,6 +1225,8 @@
     "MessageRestoreInProgress": "Restore in progress",
     "MessageRestoreSuccess": "Restore successfully completed",
     "MessageSent": "Message sent.",
+    "MessageShuffleFailed": "Unable to start shuffle playback. Your previous play queue was kept. Please try again.",
+    "MessageShuffleNoItems": "No items match the selected genres, so the shuffle queue is empty.",
     "MessageServerMismatch": "The server you are connecting to is not the same server that you previously connected to at this address. If this is expected, please select \"Connect Anyway\". Otherwise, your connection or the server might be compromised.",
     "MessageSplitVersionsError": "An error occurred while splitting versions",
     "MessageSyncPlayCreateGroupDenied": "Permission required to create a group.",
